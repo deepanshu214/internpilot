@@ -48,7 +48,18 @@ class DB:
         if self.pg:
             import psycopg
             # prepare_threshold=None: Supabase's transaction pooler doesn't support prepared statements.
-            self.conn = psycopg.connect(self.url, autocommit=True, prepare_threshold=None)
+            # Keepalives + statement_timeout ensure Mac sleep / half-open TCP drops fail fast instead of hanging in poll().
+            self.conn = psycopg.connect(
+                self.url,
+                autocommit=True,
+                prepare_threshold=None,
+                connect_timeout=15,
+                keepalives=1,
+                keepalives_idle=30,
+                keepalives_interval=10,
+                keepalives_count=3,
+                options="-c statement_timeout=60000",
+            )
         else:
             self.conn = sqlite3.connect(self.sqlite_path, timeout=30)
             self.conn.row_factory = sqlite3.Row

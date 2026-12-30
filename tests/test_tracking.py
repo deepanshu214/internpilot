@@ -122,13 +122,43 @@ def test_parse_linkedin_alert():
     assert "India" in jobs[1].location
 
 
+def test_parse_linkedin_card_wrapped_alert():
+    html = """<table><tr><td>
+      <a href="https://www.linkedin.com/comm/jobs/view/4505428470/?trackingId=abc">
+        <p>Cyber Security Engineer - Intern</p>
+        <p>PayPal · Bengaluru</p>
+        <p>Actively recruiting</p>
+      </a>
+    </td><td>
+      <a href="https://www.linkedin.com/comm/jobs/view/4504608226/?trackingId=xyz">
+        <p>Software Engineer Intern</p>
+        <p>Groxifi · India (Remote)</p>
+        <p>Easy Apply</p>
+      </a>
+    </td></tr></table>"""
+    jobs = parse_alert("linkedin", html)
+    assert [(j.title, j.company, j.location, j.remote) for j in jobs] == [
+        ("Cyber Security Engineer - Intern", "PayPal", "Bengaluru", False),
+        ("Software Engineer Intern", "Groxifi", "India (Remote)", True),
+    ]
+
+
 def test_digest_once_per_day_and_weekly(db, quiet):
+    db.kv_set("reminder", "Review draft & push to GitHub")
     sunday_night = datetime(2026, 10, 18, 21, 30)
     assert digest.maybe_send(db, sunday_night) == ["daily", "weekly"]
     assert digest.maybe_send(db, sunday_night) == []
-    assert "Daily digest" in quiet[0] and "Weekly review" in quiet[1]
+    assert "Daily digest" in quiet[0] and "Reminder:" in quiet[0] and "Review draft" in quiet[0]
+    assert db.kv_get("reminder") is None
+    assert "Weekly review" in quiet[1]
     assert db.one("select count(*) n from documents where kind = 'weekly_report'")["n"] == 1
     assert digest.maybe_send(db, datetime(2026, 10, 19, 9, 0)) == []   # before 21:00
+
+    # Missed Sunday catch-up on Monday morning when an earlier week was previously sent
+    db.kv_set("weekly_last", "2026-W41")
+    assert digest.maybe_send(db, datetime(2026, 10, 19, 9, 0)) == ["weekly"]
+    assert db.kv_get("weekly_last") == "2026-W42"
+    assert digest.maybe_send(db, datetime(2026, 10, 19, 10, 0)) == []
 
 
 def test_gmail_expiry_is_detected_and_reported(tmp_path, monkeypatch, make_db, quiet, real_gmail_state):

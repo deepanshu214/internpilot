@@ -6,6 +6,7 @@ from ..models import Job
 from .ats import FETCHERS
 from .bigtech import amazon, workday
 from .gmail_alerts import gmail_alerts
+from .http import HTTP
 from .india import internshala, unstop
 from .jobspy_src import jobspy
 from .remote_boards import hn_hiring, remoteok, remotive
@@ -48,4 +49,5 @@ def fetch_all(settings=SETTINGS, watchlist=WATCHLIST) -> tuple[list[Job], dict]:
                 continue
             counts[name] = len(found)
             jobs.extend(found)
+    HTTP.close()  # release pooled keep-alive / CLOSE_WAIT sockets after the batch finishes
     return jobs, counts

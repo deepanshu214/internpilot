@@ -74,20 +74,34 @@ def weekly_text(db: DB) -> str:
 
 
 def maybe_send(db: DB, at: datetime | None = None) -> list[str]:
-    """Called every loop; sends each report at most once per day/week."""
+    """Called every loop; sends each report at most once per day/week (and catches up if Sunday night was missed)."""
     at = at or datetime.now()
     sent = []
     if at.hour >= SETTINGS["digest"]["hour"] and db.kv_get("digest_last") != at.date().isoformat():
-        telegram.send(daily_text(db))
+        text = daily_text(db)
+        if reminder := db.kv_get("reminder"):
+            text += f"\n\n⏰ <b>Reminder:</b>\n{html.escape(str(reminder))}"
+            db.kv_set("reminder", None)
+        telegram.send(text)
         db.kv_set("digest_last", at.date().isoformat())
         sent.append("daily")
-    week_key = f"{at.isocalendar().year}-W{at.isocalendar().week}"
-    if (WEEKDAYS[at.weekday()] == SETTINGS["digest"]["weekly_day"] and at.hour >= SETTINGS["digest"]["hour"]
-            and db.kv_get("weekly_last") != week_key):
+    target_wd = WEEKDAYS.index(SETTINGS["digest"]["weekly_day"])
+    last_weekly = db.kv_get("weekly_last")
+    if at.weekday() == target_wd and at.hour >= SETTINGS["digest"]["hour"]:
+        iso = at.isocalendar()
+        due_week = f"{iso.year}-W{iso.week}"
+        should_send = last_weekly != due_week
+    else:
+        days_since = (at.weekday() - target_wd) % 7 or 7
+        iso = (at - timedelta(days=days_since)).isocalendar()
+        due_week = f"{iso.year}-W{iso.week}"
+        # Only catch up a missed weekly review if an earlier weekly review was already sent (not on brand-new installs).
+        should_send = last_weekly is not None and last_weekly != due_week
+    if should_send:
         text = weekly_text(db)
         telegram.send(text)
-        db.insert("documents", {"kind": "weekly_report", "title": f"Weekly review {week_key}",
+        db.insert("documents", {"kind": "weekly_report", "title": f"Weekly review {due_week}",
                                 "content": text.replace("<b>", "**").replace("</b>", "**"), "created_at": now()})
-        db.kv_set("weekly_last", week_key)
+        db.kv_set("weekly_last", due_week)
         sent.append("weekly")
     return sent

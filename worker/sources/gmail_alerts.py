@@ -17,7 +17,8 @@ SENDERS = {
 JOB_LINK = re.compile(r"linkedin\.com/(comm/)?jobs/view/\d+|wellfound\.com/(jobs|company/[^/]+/jobs)/|naukri\.com/job-listings"
                       r"|instahyre\.com/job-|cutshort\.io/job/|internshala\.com/(internship|job)/detail|glassdoor\.[a-z.]+/job-listing"
                       r"|indeed\.com/(rc/clk|viewjob|pagead)|hirist\.tech/j/|foundit\.in/job/", re.I)
-NOISE = re.compile(r"^(view job|apply|see all jobs|view all|unsubscribe|easy apply|see more|view|apply now|save)$", re.I)
+NOISE = re.compile(r"^(view job|apply|see all jobs|view all|unsubscribe|easy apply|see more|view|apply now|save|"
+                   r"actively recruiting|be an early applicant)$", re.I)
 
 
 def _unwrap(href: str) -> str:
@@ -37,16 +38,24 @@ def parse_alert(platform: str, html_body: str) -> list[Job]:
         url = _unwrap(a["href"])
         if not JOB_LINK.search(url) or url in seen:
             continue
-        title = a.get_text(" ", strip=True)
+        # LinkedIn digest emails wrap the entire card in an <a> tag, putting title, company · location, etc. on separate lines.
+        a_lines = [t.strip() for t in a.get_text("\n").split("\n") if t.strip() and not NOISE.match(t.strip())]
+        if not a_lines:
+            continue
+        title = re.sub(r"\s+", " ", a_lines[0]).strip()
         if not title or NOISE.match(title) or len(title) > 140:
             continue
-        # Company / location are usually the next short text lines in the same card.
         block = a.find_parent(["td", "div", "li", "table"]) or a.parent
-        lines = [t.strip() for t in block.get_text("\n").split("\n") if t.strip() and t.strip() != title]
-        lines = [l for l in lines if not NOISE.match(l) and len(l) < 100]
-        company = lines[0] if lines else ""
-        location = next((l for l in lines[1:4] if re.search(r",|remote|india|hybrid|on-site", l, re.I)), "")
-        company = re.split(r"\s+[·•|-]\s+", company)[0]
+        block_lines = [re.sub(r"\s+", " ", t).strip() for t in block.get_text("\n").split("\n")]
+        lines = list(dict.fromkeys(
+            l for l in [*a_lines[1:], *block_lines]
+            if l and l != title and not NOISE.match(l) and len(l) < 140
+        ))
+        company_line = lines[0] if lines else ""
+        parts = re.split(r"\s+[·•|]\s+", company_line, maxsplit=1)
+        company = parts[0].strip()
+        inline_loc = parts[1].strip() if len(parts) > 1 else ""
+        location = next((l for l in lines[1:4] if re.search(r",|remote|india|hybrid|on-site", l, re.I)), inline_loc)
         seen.add(url)
         jobs.append(Job(source=f"gmail:{platform}", company=company, title=title, location=location, url=url,
                         remote="remote" in location.lower(), jd_text=title,
