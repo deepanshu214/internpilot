@@ -10,7 +10,9 @@ PATTERNS = [
     (re.compile(r"gsk_[A-Za-z0-9]{10,}"), "gsk_<redacted>"),                        # Groq key
     (re.compile(r"AIza[0-9A-Za-z_-]{20,}"), "AIza<redacted>"),                      # Google API key
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]{10,}"), r"\1<redacted>"),        # Authorization headers
-    (re.compile(r"(?i)((?:api_key|key|token|access_token|refresh_token|client_secret)=)[^&\s'\"]+"), r"\1<redacted>"),
+    (re.compile(r"(?i)(x-goog-api-key[:=]\s*)[^\s'\"&]+"), r"\1<redacted>"),        # Gemini header
+    (re.compile(r"(?i)((?:api_key|key|token|access_token|refresh_token|client_secret|password|passwd|secret)=)[^&\s'\"]+"), r"\1<redacted>"),
+    (re.compile(r"(?i)(\"(?:api_key|access_token|refresh_token|client_secret|password|secret)\"\s*:\s*\")[^\"]+\""), r'\1<redacted>"'),
     (re.compile(r"(postgres(?:ql)?://[^:/@\s]+:)[^@\s]+@"), r"\1<redacted>@"),      # DB password in URLs
     (re.compile(r"ya29\.[A-Za-z0-9_-]{10,}"), "ya29.<redacted>"),                   # Google OAuth access token
     (re.compile(r"1//[0-9A-Za-z_-]{20,}"), "1//<redacted>"),                        # Google OAuth refresh token

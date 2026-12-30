@@ -43,6 +43,10 @@ def test_answer_rules():
     assert answer_for("First Name *", RULES) == "Deepanshu"
     assert answer_for("Name *", RULES) == "Deepanshu Agarwal"
     assert answer_for("School name", RULES) == "Vellore Institute of Technology"
+    assert answer_for("10th Percentage", RULES) == "95.8%"
+    assert answer_for("12th / HSC Marks", RULES) == "92.8%"
+    assert answer_for("Any active backlogs?", RULES) == "0"
+    assert answer_for("Are you willing to relocate?", RULES) == "Yes"
     assert answer_for("Will you require visa sponsorship?", RULES) == ""  # left for you
     assert answer_for("Gender", RULES) == ""
     assert answer_for("Favourite colour", RULES) is None
@@ -52,6 +56,9 @@ def test_application_url():
     assert application_url("https://jobs.lever.co/acme/123") == "https://jobs.lever.co/acme/123/apply"
     assert application_url("https://jobs.ashbyhq.com/acme/abc") == "https://jobs.ashbyhq.com/acme/abc/application"
     assert application_url("https://boards.greenhouse.io/acme/jobs/1") == "https://boards.greenhouse.io/acme/jobs/1"
+    for bad in ("file:///etc/passwd", "javascript:alert(1)", "data:text/html,<script>alert(1)</script>"):
+        with pytest.raises(ValueError, match="unsafe"):
+            application_url(bad)
 
 
 def test_greenhouse_style_form(page, resume):

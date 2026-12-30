@@ -1,8 +1,10 @@
 """Find a company's website domain and a short 'what they build' brief (cached in the companies table)."""
+import ipaddress
 import logging
 import re
+import socket
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 
@@ -43,10 +45,33 @@ def has_mx(domain: str) -> bool:
 
 def public_hostname(host: str) -> bool:
     """Real internet domains only: no IP literals, localhost or single-label/internal names."""
-    host = (host or "").lower().rstrip(".")
-    if not host or "." not in host or host.endswith((".local", ".internal", ".lan", ".localhost")) or host == "localhost":
+    host = (host or "").strip().lower().rstrip(".")
+    if not host or "." not in host or any(c in host for c in ":/@?\\ \t\r\n"):
+        return False
+    if host.endswith((".local", ".internal", ".lan", ".localhost", ".arpa", ".home")) or host == "localhost":
         return False
     return not re.fullmatch(r"[\d.]+|\[?[0-9a-f:]+\]?", host)
+
+
+def resolves_public(host: str) -> bool:
+    """Verify DNS resolution doesn't point to private, loopback, or link-local IP addresses (anti-SSRF)."""
+    if not public_hostname(host):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        addr = info[4][0].split("%")[0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            return False
+    return True
 
 
 def candidate_domains(company: str, job_url: str = "") -> list[str]:
@@ -68,14 +93,27 @@ def candidate_domains(company: str, job_url: str = "") -> list[str]:
 
 
 def _site_matches(domain: str, company: str) -> str | None:
-    """Fetch the homepage; return its HTML if the page plausibly belongs to `company`."""
-    try:  # plain request, no retries: most candidates don't exist and must fail fast
-        r = requests.get(f"https://{domain}", timeout=8, headers={"User-Agent": BROWSER_UA})
-    except requests.RequestException:
+    """Fetch the homepage; return its HTML if the page plausibly belongs to `company`.
+    Blocks SSRF via DNS IP checks and validates every redirect target."""
+    if not resolves_public(domain):
         return None
-    if r.status_code >= 400 or "html" not in r.headers.get("content-type", ""):
-        return None
-    return r.text if site_belongs_to(domain, company, r.text) else None
+    url = f"https://{domain}"
+    for _ in range(4):
+        try:  # plain request, no retries: most candidates don't exist and must fail fast
+            r = requests.get(url, timeout=8, headers={"User-Agent": BROWSER_UA}, allow_redirects=False)
+        except requests.RequestException:
+            return None
+        if 300 <= r.status_code < 400 and r.headers.get("location"):
+            nxt = urljoin(url, r.headers["location"])
+            parsed = urlparse(nxt)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or not resolves_public(parsed.hostname):
+                return None
+            url = nxt
+            continue
+        if r.status_code >= 400 or "html" not in r.headers.get("content-type", ""):
+            return None
+        return r.text if site_belongs_to(domain, company, r.text) else None
+    return None
 
 
 def site_belongs_to(domain: str, company: str, html_text: str) -> bool:
@@ -153,7 +191,7 @@ def company_brief(db: DB, company: str, domain: str | None) -> str:
     if cached and cached.get("brief"):
         return cached["brief"]
     brief = ""
-    if domain:
+    if domain and public_hostname(domain):
         html = _site_matches(domain, company) or ""
         text = extract_site_text(html) if html else ""
         if text:

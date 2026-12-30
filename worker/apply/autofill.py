@@ -95,7 +95,9 @@ def draft_free_text(question: str, job: dict) -> str | None:
 
 def application_url(url: str) -> str:
     """Jump straight to the form on boards that put it on a separate page."""
-    u = url.rstrip("/")
+    u = (url or "").strip().rstrip("/")
+    if not u.lower().startswith(("https://", "http://")):
+        raise ValueError(f"unsafe application URL: {url!r}")
     if "jobs.lever.co" in u and not u.endswith("/apply"):
         return u + "/apply"
     if "jobs.ashbyhq.com" in u and "/application" not in u:
@@ -165,7 +167,7 @@ def fill_page(page, job: dict, resume_path: str | None, rules: list[dict], draft
             log.info("could not fill %r: %s", label, e)
             report["skipped"].append(label)
 
-    for sel in ("button[type=submit]", "input[type=submit]", "button:has-text('Submit')"):
+    for sel in ("button[type=submit]", "input[type=submit]", "button:has-text('Submit')", "form button:has-text('Apply')"):
         loc = page.locator(sel)
         for i in range(loc.count()):
             loc.nth(i).evaluate(SUBMIT_STYLE)

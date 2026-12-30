@@ -1,11 +1,12 @@
 """Security regressions: secrets never logged, untrusted text can't break or abuse notifications/links/probes."""
 import logging
 
-from worker import llm
+from worker import gmail, llm
 from worker.logsafe import RedactingFormatter, redact
 from worker.models import Job
 from worker.notify import telegram
-from worker.outreach.company import candidate_domains, public_hostname
+from worker.outreach import company, send
+from worker.outreach.company import candidate_domains, public_hostname, resolves_public
 
 TOKEN = "123456789:AAFakeTelegramTokenForTestsOnly000000"
 
@@ -13,9 +14,11 @@ TOKEN = "123456789:AAFakeTelegramTokenForTestsOnly000000"
 def test_redacts_every_secret_kind():
     line = (f"GET https://api.telegram.org/bot{TOKEN}/getUpdates failed; key gsk_abcDEF1234567890 "
             "AIzaSyA1234567890abcdefghijk postgresql://postgres.ref:S3cret!@aws.pooler.supabase.com:5432/postgres "
-            "Authorization: Bearer eyJhbGciOi.abc.def api_key=XYZ987654 refresh_token=1//0gABCDEFGHIJKLMNOPQRSTUV")
+            "Authorization: Bearer eyJhbGciOi.abc.def api_key=XYZ987654 refresh_token=1//0gABCDEFGHIJKLMNOPQRSTUV "
+            "x-goog-api-key: GemSecret123 password=MyPass99 \"secret\": \"TopSecretVal\"")
     out = redact(line)
-    for secret in (TOKEN, "gsk_abcDEF", "AIzaSyA123", "S3cret!", "eyJhbGciOi", "XYZ987654", "1//0gABCDEF"):
+    for secret in (TOKEN, "gsk_abcDEF", "AIzaSyA123", "S3cret!", "eyJhbGciOi", "XYZ987654",
+                   "1//0gABCDEF", "GemSecret123", "MyPass99", "TopSecretVal"):
         assert secret not in out, secret
 
 
@@ -68,11 +71,59 @@ def test_format_match_escapes_untrusted_text():
     assert "<script>" not in text and "&lt;script&gt;" in text and "A&amp;B" in text
 
 
-def test_only_public_hostnames_are_probed():
+def test_only_public_hostnames_are_probed(monkeypatch):
+    import socket
     assert public_hostname("acme.com") and public_hostname("careers.foo.io")
-    for bad in ("localhost", "127.0.0.1", "10.0.0.5", "[::1]", "intranet", "router.local", "x.internal"):
+    for bad in ("localhost", "127.0.0.1", "10.0.0.5", "[::1]", "intranet", "router.local",
+                "x.internal", "x.arpa", "nas.home", "evil.com:8080", "evil.com/path"):
         assert not public_hostname(bad), bad
     assert all(public_hostname(d) for d in candidate_domains("Acme", "http://169.254.169.254/latest"))
+
+    # DNS resolution to private / metadata / loopback IP must fail resolves_public and block _site_matches
+    monkeypatch.setattr(socket, "getaddrinfo", lambda h, p: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 0))])
+    assert not resolves_public("rebind.acme.com")
+
+    # Redirect-based SSRF: public host redirects to metadata IP → blocked before following
+    monkeypatch.setattr(company, "resolves_public", lambda h: h == "acme.com")
+
+    class Redir:
+        status_code = 302
+        headers = {"location": "http://169.254.169.254/latest/meta-data"}
+        text = ""
+
+    monkeypatch.setattr(company.requests, "get", lambda *a, **k: Redir())
+    assert company._site_matches("acme.com", "Acme") is None
+
+
+def test_email_header_injection_and_recipient_validation(make_db):
+    import pytest
+    with pytest.raises(ValueError, match="newlines"):
+        gmail.build_message("a@b.com", "Hello\r\nBcc: evil@x.com", "body")
+    with pytest.raises(ValueError, match="newlines"):
+        gmail.build_message("a@b.com\nBcc: evil@x.com", "Hello", "body")
+
+    db = make_db()
+    bad = db.insert("outreach", {"kind": "cold", "status": "approved", "to_email": "not an email",
+                                 "subject": "hi", "body": "body"})
+    with pytest.raises(send.NotAllowed, match="invalid recipient"):
+        send.send_outreach(db, bad["id"], dry_run=True)
+
+    crlf = db.insert("outreach", {"kind": "cold", "status": "approved", "to_email": "ok@acme.dev",
+                                  "subject": "Hi\nBcc: x@y.com", "body": "body"})
+    with pytest.raises(send.NotAllowed, match="newlines"):
+        send.send_outreach(db, crlf["id"], dry_run=True)
+
+
+def test_referral_message_rejects_invented_skills(monkeypatch, make_db):
+    from worker.outreach import draft
+    db = make_db()
+    j = Job("t", "Acme", "Backend Intern", "India", "https://acme.com/1", "Python")
+    db.insert_job(j, None)
+    db.upsert_match(j.id, 85, [], [], "heuristic")
+    monkeypatch.setattr(llm, "available", lambda *a, **k: "groq_large")
+    monkeypatch.setattr(llm, "chat_json", lambda *a, **k: {"message": "Hi, I have 3 years of Kubernetes experience!"})
+    res = draft.referral_message(db, j.id, "Priya")
+    assert "Kubernetes" not in res["message"] and "Deepanshu Agarwal" in res["message"]
 
 
 def test_pipeline_drops_non_web_links(monkeypatch, make_db):

@@ -13,14 +13,18 @@ rules:
   - {match: "website|portfolio|personal (site|url)|other (link|url)", value: "{portfolio}"}
   # Education
   - {match: "school|university|college|institution", value: "Vellore Institute of Technology"}
-  - {match: "discipline|major|field of study|branch|specialization", value: "Computer Science and Engineering (Information Security)"}
+  - {match: "discipline|major|field of study|branch|specialization|stream|department", value: "Computer Science and Engineering (Information Security)"}
   - {match: "degree|qualification", value: "B.Tech"}
   - {match: "graduation (year|date)|expected graduation|year of (passing|graduation)|batch|class of", value: "{grad_year}"}
   - {match: "\\bc?gpa\\b|cgpa|cumulative grade", value: "8.69"}
+  - {match: "10th|tenth|class\\s*x\\b|ssc", value: "95.8%"}
+  - {match: "12th|twelfth|class\\s*xii|hsc|higher secondary", value: "92.8%"}
+  - {match: "backlog|standing arrear", value: "0"}
   - {match: "current (year|semester) of study|year of study", value: "3rd year"}
   # Location & logistics
   - {match: "current (city|location)|^city|^location|where are you (based|located)", value: "Vellore, Tamil Nadu, India"}
   - {match: "^country", value: "India"}
+  - {match: "relocat|willing to relocate|open to relocate", value: "Yes"}
   - {match: "(legally )?(authori[sz]ed|eligible) to work in india", value: "Yes"}
   - {match: "how did you hear|where did you (hear|find)|referral source", value: "Company careers page"}
   - {match: "notice period", value: "Available immediately (student)"}

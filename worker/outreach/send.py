@@ -1,10 +1,13 @@
 """Send approved outreach through Gmail (or write .eml files while DRY_RUN=1). Drafts are never sent."""
+import re
 from datetime import datetime, timedelta, timezone
 
 from .. import gmail
 from ..config import DRY_RUN, SETTINGS
 from ..db import DB, now
 from ..tailor.service import resume_attachment
+
+EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 
 
 class NotAllowed(Exception):
@@ -25,6 +28,10 @@ def send_outreach(db: DB, outreach_id: str, dry_run: bool = DRY_RUN) -> dict:
         raise NotAllowed(f"outreach is '{o['status']}', only 'approved' emails are sent")
     if not o.get("to_email"):
         raise NotAllowed("no recipient email: add a contact first")
+    if not EMAIL_RE.match(o["to_email"].strip()):
+        raise NotAllowed("invalid recipient email")
+    if "\r" in (o.get("subject") or "") or "\n" in (o.get("subject") or ""):
+        raise NotAllowed("subject may not contain newlines")
     cap = SETTINGS["outreach"]["daily_cap"]
     if sent_today(db) >= cap:
         raise NotAllowed(f"daily cap of {cap} emails reached; it will go out tomorrow")

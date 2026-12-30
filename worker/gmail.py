@@ -86,6 +86,9 @@ def authorize():
 def build_message(to: str, subject: str, body: str, attachments=(), in_reply_to: str | None = None,
                   sender_name: str | None = None) -> EmailMessage:
     """attachments: iterable of (filename, bytes, mime 'application/pdf')."""
+    for field in (to, subject, in_reply_to, sender_name):
+        if field and ("\r" in field or "\n" in field):
+            raise ValueError("email header value may not contain newlines")
     msg = EmailMessage()
     msg["To"] = to
     msg["From"] = formataddr((sender_name or PROFILE["name"], PROFILE["email"]))

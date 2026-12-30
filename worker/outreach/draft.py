@@ -200,7 +200,9 @@ def referral_message(db: DB, job_id: str, person: str = "") -> dict:
     msg = None
     if llm.available("write"):
         out = llm.chat_json(REFERRAL, json.dumps({**f, "person": person or "there", "job_url": job["url"]}))
-        msg = out.get("message") if out else None
+        cand = out.get("message") if out else None
+        if isinstance(cand, str) and not (find_skills(cand, ALL_SKILLS) - find_skills(json.dumps(PROFILE) + json.dumps(f), ALL_SKILLS)):
+            msg = cand
     if not msg:
         msg = (f"Hi {person or 'there'}, I'm {PROFILE['name']}, a {f['me']}. I'm applying for the {f['role']} role at "
                f"{job['company']} ({job['url']}). I built {f['project']['name']}, {project['pitch'][0].lower()}"
