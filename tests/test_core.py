@@ -85,3 +85,44 @@ def test_alerts_without_telegram_stay_pending(make_db, monkeypatch):
     monkeypatch.setattr(pipeline, "fetch_all", lambda s: ([], {}))
     pipeline.run_once(db)
     assert db.pending_alerts(70, 10) == []              # delivered once Telegram is connected
+
+
+def test_score_orphans_recovers_missing_match_with_existing_id(make_db):
+    from worker.pipeline import _score_orphans
+    db = make_db()
+    db.execute("insert into jobs (id, source, company, title, location, remote, url, jd_text, first_seen) "
+               "values (?,?,?,?,?,?,?,?,?)",
+               ("legacy-id-1", "gmail:linkedin", "Acme", "Security Intern", "India", 0,
+                "https://acme.com/1", "Python network security", "2026-12-01T00:00:00+00:00"))
+    assert _score_orphans(db) == 1
+    m = db.get("matches", "legacy-id-1", key="job_id")
+    assert m is not None and m["score"] >= 0
+
+
+def test_filters_exclude_unpaid_spam_and_non_tech():
+    assert not filters.keep(job(title="SEO Intern"))
+    assert not filters.keep(job(title="WordPress Developer Intern"))
+    assert not filters.keep(Job("internshala", "College KakshA", "Cyber Security Intern", "India", "https://x/1",
+                               "Python", extra={"is_internship": True}))
+    assert not filters.keep(Job("internshala", "RealCo", "Backend Development", "India", "https://x/2",
+                               "Python. Stipend: Unpaid", extra={"is_internship": True}))
+
+
+def test_pipeline_dedups_cross_board_and_caps_stub_jds(make_db, monkeypatch):
+    from worker import llm, pipeline
+    from worker.notify import telegram
+    db = make_db()
+    li = Job("jobspy:linkedin", "PayPal", "Cyber Security Engineer - Intern", "Bengaluru, India",
+             "https://linkedin.com/jobs/1", "Python security " * 20)
+    wd = Job("workday", "PayPal", "Cyber Security Engineer - Intern", "Bengaluru; Chennai, India",
+             "https://paypal.wd1.myworkdayjobs.com/1", "Python security intrusion detection " * 25)
+    stub = Job("gmail:linkedin", "StubCo", "AI/ML Intern", "India", "https://linkedin.com/jobs/2", "AI/ML Intern")
+    monkeypatch.setattr(pipeline, "fetch_all", lambda s: ([li, wd, stub], {}))
+    monkeypatch.setattr(telegram, "send", lambda *a, **k: True)
+    monkeypatch.setattr(llm, "available", lambda *a, **k: "groq_small")
+    monkeypatch.setattr(llm, "chat_json", lambda *a, **k: {"score": 98, "reasons": ["fit"], "missing_skills": []})
+    pipeline.run_once(db)
+    rows = db.query("select j.source, j.company, m.score from jobs j join matches m on m.job_id=j.id order by j.company")
+    assert len(rows) == 2
+    assert rows[0]["company"] == "PayPal" and rows[0]["source"] == "workday"
+    assert rows[1]["company"] == "StubCo" and rows[1]["score"] < SETTINGS["match"]["hot_threshold"]

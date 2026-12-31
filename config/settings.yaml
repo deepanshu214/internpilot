@@ -5,7 +5,13 @@ locations: [India, Bengaluru, Bangalore, Hyderabad, Pune, Chennai, Mumbai, Gurga
 allow_any_location: false   # true = also keep US/EU roles
 
 title_include: [intern, internship, trainee, apprentice, co-op, "summer analyst"]
-title_exclude: [senior, staff, principal, lead, manager, director, phd, "post-doc", postdoc, mba, sales, marketing, legal, recruit, "account executive", hr ]
+title_exclude: [senior, staff, principal, lead, manager, director, phd, "post-doc", postdoc, mba, sales, marketing,
+                legal, recruit, "account executive", hr, seo, wordpress, "content writ", copywrit, "graphic design",
+                "video edit", "business development", "campus ambassador", "social media", telecall, unpaid,
+                "course developer", tutor, teaching, "human resource", "talent acquisition"]
+company_exclude: [codsoft, "oasis infobyte", "bharat intern", "prodigy infotech", "unified mentor", vaultofcodes,
+                  skillcraft, "college kaksha", inlighnx, "slash mark", cipherbyte, octanet, cognifyz, internpe,
+                  technohacks, letsgrowmore, internshub]
 job_mode_include: [new grad, graduate, "sde 1", "sde i", "software engineer i", entry level, associate engineer]
 
 max_age_days: 30            # ignore postings older than this
@@ -19,7 +25,7 @@ match:
 
 jobspy:
   enabled: true
-  sites: [linkedin, indeed, naukri, glassdoor, google]
+  sites: [linkedin, indeed, naukri, glassdoor]
   search_terms: [software engineer intern, security intern]   # keep short: LinkedIn rate-limits (429)
   location: India
   results_wanted: 25
@@ -31,8 +37,10 @@ simplify:
 
 sources:
   internshala: [computer-science-internship, python-django-internship, web-development-internship,
-                machine-learning-internship, cyber-security-internship, data-science-internship, backend-development-internship]
-  unstop: [software, developer, security, machine learning, data]
+                machine-learning-internship, cyber-security-internship, data-science-internship,
+                backend-development-internship, software-development-internship, full-stack-development-internship,
+                artificial-intelligence-internship, cloud-computing-internship]
+  unstop: [software, developer, security, machine learning, data, backend, python, cyber, artificial intelligence]
   amazon: [IND]            # ISO-3 country codes; add USA etc. if allow_any_location
   remotive: true
   remoteok: true
@@ -44,6 +52,15 @@ outreach:
   max_followups: 1
   word_range: [90, 150]    # cold email body length
   sender_name: Deepanshu Agarwal
+  auto_outreach:
+    enabled: true
+    min_score: 85            # any non-unpaid internship >= 85
+    watchlist_min_score: 70  # curated watchlist / bigtech / ATS roles >= 70
+    min_confidence: 75       # only named recruiters/hiring managers with Hunter confidence >= 75
+    max_hunter_per_day: 2    # pace 50/month free tier across ~25 days
+    max_hunter_per_month: 45 # safety buffer under Hunter's 50/month free limit
+    max_drafts_per_day: 2    # proactive drafts prepared per day
+    check_every_hours: 4     # interval between proactive recruiter sweeps
 
 apply:
   answers: profile/answers.yaml

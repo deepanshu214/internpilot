@@ -39,7 +39,16 @@ def fresh_ok(job: Job, settings=SETTINGS) -> bool:
     return job.posted_at >= datetime.now(timezone.utc) - timedelta(days=settings["max_age_days"])
 
 
+def company_ok(company: str, settings=SETTINGS) -> bool:
+    excluded = settings.get("company_exclude") or []
+    return not (excluded and _has_any(company or "", excluded))
+
+
 def keep(job: Job, settings=SETTINGS) -> bool:
+    if not company_ok(job.company, settings):
+        return False
+    if re.search(r"\bstipend:\s*unpaid\b", job.jd_text or "", re.I):
+        return False
     if job.extra.get("is_internship") and settings["mode"] == "internship":
         role_ok = not _has_any(job.title, settings["title_exclude"])
     else:

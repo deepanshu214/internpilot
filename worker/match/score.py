@@ -114,14 +114,18 @@ def score_jobs(jobs, settings=SETTINGS) -> list[dict]:
                         "method": "heuristic", "embedding": embeddings[i] if embeddings else None, "sim": sims[i]})
 
     # Stage 2: LLM rubric on the best slice by similarity, capped per run.
+    # Prioritize roles with full job descriptions so link-only stubs don't burn LLM calls or score 100.
     cfg = settings["match"]
     keep_n = max(1, math.ceil(len(jobs) * cfg["prefilter_keep"]))
-    shortlist = sorted(results, key=lambda r: (r["sim"], r["score"]), reverse=True)[:keep_n]
+    shortlist = sorted(results, key=lambda r: (len(r["job"].jd_text or "") >= 150, r["sim"], r["score"]), reverse=True)[:keep_n]
     if llm.available("score"):
-        for r in sorted(shortlist, key=lambda r: r["score"], reverse=True)[: cfg["llm_max_per_run"]]:
+        for r in sorted(shortlist, key=lambda r: (len(r["job"].jd_text or "") >= 150, r["score"]), reverse=True)[: cfg["llm_max_per_run"]]:
             out = llm_score(r["job"], r["missing"])
             if out:
-                r.update(score=out["score"], method=llm.last_provider or "llm",
+                score = out["score"]
+                if len(r["job"].jd_text or "") < 150:
+                    score = min(score, settings_hot() - 1)
+                r.update(score=score, method=llm.last_provider or "llm",
                          reasons=out.get("reasons") or r["reasons"],
                          missing=out.get("missing_skills") or r["missing"])
                 if out.get("eligibility_issue"):
