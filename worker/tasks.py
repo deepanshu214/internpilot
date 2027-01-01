@@ -17,6 +17,7 @@ HANDLERS = {
     "find_contacts": "worker.outreach.contacts:run_task",
     "draft_outreach": "worker.outreach.draft:run_task",
     "send_outreach": "worker.outreach.send:run_task",
+    "proactive_outreach": "worker.outreach.proactive:run_task",
     "autofill": "worker.apply.autofill:run_task",
     "prep": "worker.docs:run_task",
     "cover_letter": "worker.docs:run_task",
@@ -45,12 +46,21 @@ def _notify(db: DB, task: dict, result: dict):
     job = db.get("jobs", job_id) if job_id else None
     where = html.escape(f"{job['title']} @ {job['company']}") if job else ""
     link = f"\n{DASHBOARD_URL}/jobs/{job_id}" if DASHBOARD_URL and job_id else ""
-    if kind == "draft_outreach" and result.get("drafts"):
+    if kind == "tailor" and job_id:
+        buttons = [[{"text": "📝 Open & Autofill on Mac", "callback_data": f"ap:{job_id}"},
+                    {"text": "📄 Interview Prep", "callback_data": f"pr:{job_id}"}]]
+        if DASHBOARD_URL:
+            buttons.append([{"text": "Open in Dashboard", "url": f"{DASHBOARD_URL}/jobs/{job_id}"}])
+        telegram.send(f"📄 Resume tailored (v{result.get('version', 1)}) for {where}. Ready to apply!", buttons)
+    elif kind == "draft_outreach" and result.get("drafts"):
         telegram.send(f"📝 {len(result['drafts'])} email draft(s) ready for {where}. Review & approve.{link}")
     elif kind == "send_outreach":
         telegram.send(f"✅ {'(dry run) ' if result.get('dry_run') else ''}Email sent for {where}.{link}")
     elif kind in ("prep", "cover_letter", "referral"):
         telegram.send(f"📄 {kind.replace('_', ' ').title()} ready for {where}.{link}")
+    elif kind == "proactive_outreach" and not result.get("drafted"):
+        reason = result.get("reason") or result.get("skipped") or "no verified recruiters found today"
+        telegram.send(f"🔍 Recruiter sweep finished: 0 new drafts ({html.escape(str(reason))}).")
 
 
 def run_one(db: DB) -> dict | None:

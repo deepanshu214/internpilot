@@ -6,15 +6,18 @@ import logging
 
 import requests
 
-from ..config import DASHBOARD_URL, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-from ..db import DB
+from ..config import DASHBOARD_URL, DRY_RUN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+from ..db import DB, now
 from ..logsafe import redact
+from ..outreach.send import EMAIL_RE
 from . import telegram
 
 log = logging.getLogger(__name__)
 API = "https://api.telegram.org/bot{token}/{method}"
 HELP = ("Commands:\n/top: best new matches\n/status: pipeline counts\n/drafts: emails waiting for approval\n"
-        "Buttons on alerts: ✅ Shortlist prepares resume + contacts + email drafts; ⏭ Skip hides the job.")
+        "/recruiters: find recruiter contacts & draft cold emails now\n"
+        "Buttons on alerts: ✅ Shortlist prepares resume + contacts + email drafts; ⏭ Skip hides the job; "
+        "✅ Approve & Send sends an approved draft.")
 
 
 def _api(method: str, **params):
@@ -26,19 +29,42 @@ def _api(method: str, **params):
 def handle_callback(db: DB, data: str) -> str:
     from ..tasks import prepare
 
-    action, _, job_id = data.partition(":")
-    job = db.get("jobs", job_id)
+    action, _, target_id = data.partition(":")
+    if action == "send":
+        o = db.get("outreach", target_id)
+        if not o:
+            return "Draft not found"
+        if o["status"] != "draft":
+            return f"Already {o['status']}"
+        if not o.get("to_email") or not EMAIL_RE.match(o["to_email"].strip()):
+            return "Missing valid recipient email"
+        db.update("outreach", o["id"], {"status": "approved", "updated_at": now()})
+        db.enqueue("send_outreach", o.get("job_id"), {"outreach_id": o["id"]})
+        return "Approved! Writing dry-run .eml…" if DRY_RUN else "Approved! Sending via Gmail…"
+    if action == "drop":
+        o = db.get("outreach", target_id)
+        if not o:
+            return "Draft not found"
+        if o["status"] != "draft":
+            return f"Already {o['status']}"
+        db.update("outreach", o["id"], {"status": "skipped", "updated_at": now()})
+        return "Discarded"
+
+    job = db.get("jobs", target_id)
     if not job:
         return "Job not found"
     if action == "sl":
-        prepare(db, job_id)
+        prepare(db, target_id)
         return f"Shortlisted. Preparing resume, contacts and drafts for {job['company']}…"
     if action == "sk":
-        db.set_status(job_id, "skipped")
+        db.set_status(target_id, "skipped")
         return "Skipped"
     if action == "ap":
-        db.enqueue("autofill", job_id)
+        db.enqueue("autofill", target_id)
         return "Opening the application on your Mac (you press Submit)"
+    if action == "pr":
+        db.enqueue("prep", target_id)
+        return f"Queued interview prep pack for {job['company']}…"
     return "Unknown action"
 
 
@@ -54,6 +80,9 @@ def handle_command(db: DB, text: str) -> str:
     if cmd == "/drafts":
         n = db.one("select count(*) n from outreach where status = 'draft'")["n"]
         return f"{n} email draft(s) waiting." + (f"\n{DASHBOARD_URL}/outreach" if DASHBOARD_URL else "")
+    if cmd == "/recruiters":
+        db.enqueue("proactive_outreach")
+        return "Queued recruiter lookup & cold email drafting (max 2 companies/day). You'll get 1-tap cards here."
     return HELP
 
 

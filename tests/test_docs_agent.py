@@ -43,6 +43,7 @@ def test_agent_tick_runs_queue_and_is_rate_limited(db, monkeypatch):
 
 
 def test_offline_errors_are_recognised():
+    import ssl
     import requests
     from worker.agent import offline
     try:
@@ -52,9 +53,34 @@ def test_offline_errors_are_recognised():
             raise requests.ConnectionError("Max retries exceeded") from inner
     except requests.ConnectionError as e:
         assert offline(e)
+    assert offline(ssl.SSLEOFError("EOF occurred in violation of protocol (_ssl.c:2406)"))
     assert not offline(ValueError("bad data"))
     import psycopg
     assert offline(psycopg.OperationalError("consuming input failed: could not receive data from server: Operation timed out"))
+    assert offline(psycopg.OperationalError("SSL SYSCALL error: EOF detected"))
+
+
+def test_pg_connect_sets_keepalives_and_timeouts(monkeypatch):
+    import psycopg
+    seen = {}
+
+    class DummyConn:
+        closed = False
+        broken = False
+
+    def fake_connect(url, **kw):
+        seen["url"] = url
+        seen.update(kw)
+        return DummyConn()
+
+    monkeypatch.setattr(psycopg, "connect", fake_connect)
+    db = DB.__new__(DB)
+    db.url, db.sqlite_path, db.pg = "postgresql://local/test", "", True
+    db._connect()
+    assert seen["connect_timeout"] == 15
+    assert seen["keepalives"] == 1
+    assert seen["keepalives_idle"] == 30
+    assert "statement_timeout" in seen["options"]
 
 
 def test_db_reconnects_after_network_drop():

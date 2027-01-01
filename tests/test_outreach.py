@@ -166,3 +166,96 @@ def test_tasks_run_in_queue_order_within_one_second(db, monkeypatch):
         db.enqueue("prep", db.job_id, {"n": n})
     tasks.run_pending(db)
     assert order == list(range(12))
+
+
+def test_proactive_outreach_filters_recruiter_profiles_and_paces_hunter(make_db, monkeypatch, tmp_path):
+    from worker.outreach import contacts, proactive
+    d = make_db()
+    # Unpaid job (must be skipped), watchlist job (priority), and regular 85+ job
+    unpaid = Job("internshala", "FreeShop", "Unpaid Security Intern", "India", "https://internshala.com/1", "Python")
+    paypal = Job("workday", "PayPal", "Cyber Security Engineer Intern", "Bengaluru, India",
+                 "https://paypal.wd1.myworkdayjobs.com/1", "Python network security intrusion detection")
+    acme = Job("greenhouse", "Acme", "Security Engineering Intern", "Bengaluru, India",
+               "https://boards.greenhouse.io/acme/1", "Python security")
+    for j, score in ((unpaid, 95), (paypal, 95), (acme, 88)):
+        d.insert_job(j, None)
+        d.upsert_match(j.id, score, ["fit"], [], "heuristic")
+
+    monkeypatch.setattr("worker.outreach.proactive.config.HUNTER_API_KEY", "hunter_test")
+    monkeypatch.setattr("worker.outreach.contacts.HUNTER_API_KEY", "hunter_test")
+    monkeypatch.setattr("worker.outreach.proactive.find_domain", lambda db, c, u="": f"{c.lower()}.com")
+    monkeypatch.setattr("worker.outreach.contacts.find_domain", lambda db, c, u="": f"{c.lower()}.com")
+    monkeypatch.setattr("worker.tailor.service.OUTPUT_DIR", tmp_path)
+
+    class Resp:
+        status_code = 200
+        def json(self):
+            return {"data": {"emails": [
+                {"value": "anita.rao@paypal.com", "first_name": "Anita", "last_name": "Rao",
+                 "position": "University Recruiter", "department": "hr", "confidence": 92,
+                 "linkedin": "https://www.linkedin.com/in/anita-rao-recruiter"},
+                {"value": "low@paypal.com", "first_name": "Low", "last_name": "Conf",
+                 "position": "Recruiter", "department": "hr", "confidence": 40},
+                {"value": "info@paypal.com", "first_name": None, "last_name": None,
+                 "position": None, "confidence": 99},
+            ]}}
+
+    monkeypatch.setattr(contacts.HTTP, "get", lambda *a, **k: Resp())
+    # Verify explicit recruiter title beats engineering director beats generic HR director
+    ranked_people = contacts.hunter_domain_search("salesforce.com")
+    assert ranked_people[0]["email"] == "anita.rao@paypal.com" and ranked_people[0]["rank"] == 3
+
+    class RespRank:
+        status_code = 200
+        def json(self):
+            return {"data": {"emails": [
+                {"value": "dir@acme.com", "first_name": "Phil", "last_name": "W", "position": "Director", "department": "hr", "confidence": 85},
+                {"value": "eng@acme.com", "first_name": "Bruce", "last_name": "J", "position": "Director of Database Development", "confidence": 85, "linkedin": "https://www.linkedin.com/in/bruce"},
+                {"value": "rec@acme.com", "first_name": "Anita", "last_name": "R", "position": "University Recruiter", "confidence": 85},
+            ]}}
+
+    monkeypatch.setattr(contacts.HTTP, "get", lambda *a, **k: RespRank())
+    order_emails = [p["email"] for p in contacts.hunter_domain_search("acme.com")]
+    assert order_emails == ["rec@acme.com", "eng@acme.com", "dir@acme.com"]
+
+    monkeypatch.setattr(contacts.HTTP, "get", lambda *a, **k: Resp())
+    sent_alerts = []
+    monkeypatch.setattr(telegram, "send", lambda text, buttons=None: sent_alerts.append((text, buttons)) or True)
+
+    cands = proactive.candidate_jobs(d)
+    assert [c["company"] for c in cands] == ["PayPal", "Acme"]  # unpaid excluded; watchlist first
+
+    monkeypatch.setitem(proactive.config.SETTINGS["outreach"]["auto_outreach"], "max_hunter_per_day", 1)
+    monkeypatch.setitem(proactive.config.SETTINGS["outreach"]["auto_outreach"], "max_drafts_per_day", 2)
+    res = proactive.run(d)
+    assert res["checked"] == 1 and res["drafted"] == 1
+    assert res["items"][0]["email"] == "anita.rao@paypal.com"
+
+    # Only the high-confidence named recruiter was saved, with direct LinkedIn profile URL
+    saved_contacts = d.query("select * from contacts where company = 'PayPal'")
+    assert len(saved_contacts) == 1
+    assert saved_contacts[0]["linkedin_search_url"] == "https://www.linkedin.com/in/anita-rao-recruiter"
+
+    # Second run on the same day stops at max_hunter_per_day=1 without touching Acme
+    assert proactive.run(d)["drafted"] == 0
+
+    # Telegram card includes 1-tap Approve & Send button
+    text, buttons = sent_alerts[0]
+    assert "Anita Rao" in text and "anita.rao@paypal.com" in text
+    draft_id = d.one("select id from outreach where job_id = ?", (paypal.id,))["id"]
+    flat_cb = [b.get("callback_data") for row in buttons for b in row if b.get("callback_data")]
+    assert f"send:{draft_id}" in flat_cb and f"drop:{draft_id}" in flat_cb
+
+    # Tapping Approve & Send queues and executes dry-run .eml with tailored PDF attached
+    reply = telegram_bot.handle_callback(d, f"send:{draft_id}")
+    assert "Approved!" in reply
+    assert tasks.run_pending(d) == 1
+    assert d.get("outreach", draft_id)["status"] == "sent"
+    assert "Already sent" in telegram_bot.handle_callback(d, f"send:{draft_id}")
+
+    # Discard callback and /recruiters command work cleanly
+    d2 = d.insert("outreach", {"job_id": acme.id, "kind": "cold", "status": "draft",
+                              "to_email": "h@acme.com", "subject": "s", "body": "b"})
+    assert telegram_bot.handle_callback(d, f"drop:{d2['id']}") == "Discarded"
+    assert d.get("outreach", d2["id"])["status"] == "skipped"
+    assert "Queued recruiter lookup" in telegram_bot.handle_command(d, "/recruiters")

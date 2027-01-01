@@ -14,7 +14,7 @@ from . import gmail, llm, logsafe, tasks
 from .config import ROOT, SETTINGS
 from .db import DB, now
 from .notify import digest, telegram, telegram_bot
-from .outreach import followup
+from .outreach import followup, proactive
 from .pipeline import run_once
 from .tracking import inbox
 
@@ -53,16 +53,25 @@ def gmail_watch(db: DB):
 
 def offline(e: BaseException) -> bool:
     """Network outage (Mac asleep / Wi-Fi down): worth one log line, not a traceback."""
+    import http.client
+    import ssl
     import requests
     seen = set()
     while e is not None and id(e) not in seen:
         seen.add(id(e))
-        if isinstance(e, (requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError)) or \
-                "NameResolution" in type(e).__name__ or "nodename nor servname" in str(e):
+        if isinstance(e, (requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError,
+                          ssl.SSLError, http.client.HTTPException)) or \
+                type(e).__name__ == "ServerNotFoundError" or \
+                "NameResolution" in type(e).__name__ or any(
+                m in str(e).lower() for m in ("nodename nor servname", "eof occurred in violation of protocol",
+                                              "connection reset", "broken pipe", "network is unreachable",
+                                              "no route to host")):
             return True
         if type(e).__module__.startswith("psycopg") and any(
-                m in str(e) for m in ("could not receive data", "could not send data", "connection failed",
-                                      "Can't assign requested address", "timed out", "server closed")):
+                m in str(e).lower() for m in ("could not receive data", "could not send data", "connection failed",
+                                              "can't assign requested address", "timed out", "server closed",
+                                              "consuming input failed", "connection is closed", "connection not open",
+                                              "ssl error", "ssl syscall error")):
             return True  # database unreachable; the next tick reconnects
         e = e.__cause__ or e.__context__
     return False
@@ -95,6 +104,9 @@ def tick(db: DB, discover_hours: float = 3) -> None:
             else:
                 log.exception("inbox failed")
     safely("gmail-watch", gmail_watch, db)
+    auto = SETTINGS.get("outreach", {}).get("auto_outreach", {})
+    if auto.get("enabled") and due(db, "proactive_outreach", float(auto.get("check_every_hours", 4)) * 3600):
+        safely("proactive-outreach", proactive.run, db)
     if due(db, "followups", 6 * 3600):
         safely("followups", followup.run, db)
     safely("digest", digest.maybe_send, db)
