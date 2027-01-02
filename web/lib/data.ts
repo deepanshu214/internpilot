@@ -14,11 +14,17 @@ export type Outreach = {
   variant: string | null; project_pitched: string | null; subject: string; body: string; to_email: string | null;
   resume_id: string | null; status: string; sent_at: string | null; followup_due: string | null;
   created_at: string | null; updated_at: string | null; company?: string; title?: string;
+  contact_name?: string | null; contact_title?: string | null; linkedin_search_url?: string | null;
 };
 export type Contact = { id: string; company: string; domain: string | null; name: string | null; title: string | null;
   email: string | null; source: string | null; confidence: number | null; linkedin_search_url: string | null };
 export type Task = { id: string; kind: string; job_id: string | null; status: string; error: string | null;
   result: string | null; created_at: string; finished_at: string | null; title?: string; company?: string };
+
+export const safeUrl = (u: string | null | undefined): string => {
+  const s = (u ?? "").trim();
+  return /^https?:\/\//i.test(s) ? s : "#";
+};
 
 export const parseList = (s: string | null | undefined): string[] => {
   try {
@@ -92,7 +98,8 @@ export async function outreachList(status?: string) {
     where = "where o.status = ?";
     params.push(status);
   }
-  return query<Outreach>(`select o.*, j.company, j.title from outreach o left join jobs j on j.id = o.job_id ${where}
+  return query<Outreach>(`select o.*, j.company, j.title, c.name as contact_name, c.title as contact_title, c.linkedin_search_url
+    from outreach o left join jobs j on j.id = o.job_id left join contacts c on c.id = o.contact_id ${where}
     order by coalesce(o.sent_at, o.created_at) desc limit 200`, params);
 }
 
@@ -126,6 +133,18 @@ export async function recentEvents() {
 
 export type Usage = { requests: number; tokens: number; limited: boolean };
 export type Cap = { max_requests_per_day?: number; max_tokens_per_day?: number; configured: boolean; model: string };
+
+export async function hunterUsage() {
+  const now = new Date();
+  const monthKey = `hunter_usage:${now.toISOString().slice(0, 7)}`;
+  const dayKey = `hunter_usage:${now.toISOString().slice(0, 10)}`;
+  const [m, d] = await Promise.all([
+    one<{ value: string }>("select value from kv where key = ?", [monthKey]),
+    one<{ value: string }>("select value from kv where key = ?", [dayKey]),
+  ]);
+  return { month: m ? Number(JSON.parse(m.value)) : 0, today: d ? Number(JSON.parse(d.value)) : 0 };
+}
+
 
 export async function llmUsage() {
   const day = new Date().toISOString().slice(0, 10);

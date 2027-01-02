@@ -4,10 +4,20 @@ import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { COOKIE, safeEqual, sessionToken } from "@/lib/auth";
+import { requireAuth } from "@/lib/server-auth";
 import { enqueue, logEvent, now, run } from "@/lib/db";
 import { STATUSES, type Status } from "@/lib/data";
 
-const TASKS = new Set(["discover", "tailor", "find_contacts", "draft_outreach", "autofill", "prep", "cover_letter", "referral", "prepare"]);
+const TASKS = new Set(["discover", "tailor", "find_contacts", "draft_outreach", "proactive_outreach", "autofill", "prep", "cover_letter", "referral", "prepare"]);
+const EMAIL_RE = /^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/;
+
+function isPublicHostname(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/\.+$/, "");
+  if (!h || !h.includes(".") || /[:/@?\\\s]/.test(h)) return false;
+  if (h === "localhost" || /\.(local|internal|lan|localhost|arpa|home)$/.test(h)) return false;
+  if (/^[\d.]+$|^\[?[0-9a-f:]+\]?$/.test(h)) return false;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h);
+}
 
 function refresh(jobId?: string) {
   revalidatePath("/", "layout");
@@ -23,36 +33,42 @@ async function setStatus(jobId: string, status: Status, extra: Record<string, st
 }
 
 export async function shortlist(jobId: string) {
+  await requireAuth();
   await setStatus(jobId, "shortlisted");
   await enqueue("prepare", jobId);
   refresh(jobId);
 }
 
 export async function skip(jobId: string) {
+  await requireAuth();
   await setStatus(jobId, "skipped");
   refresh(jobId);
 }
 
 export async function moveStatus(jobId: string, status: string) {
+  await requireAuth();
   await setStatus(jobId, status as Status, status === "applied" ? { applied_at: now() } : {});
   refresh(jobId);
 }
 
 export async function runTask(kind: string, jobId: string | null, payload: object = {}) {
+  await requireAuth();
   if (!TASKS.has(kind)) throw new Error("unknown task");
   await enqueue(kind, jobId, payload);
   refresh(jobId ?? undefined);
 }
 
 export async function saveNotes(jobId: string, form: FormData) {
+  await requireAuth();
   await run("update matches set notes = ?, deadline = ?, updated_at = ? where job_id = ?",
     [String(form.get("notes") ?? ""), String(form.get("deadline") ?? "") || null, now(), jobId]);
   refresh(jobId);
 }
 
 export async function setDomain(jobId: string, company: string, form: FormData) {
+  await requireAuth();
   const domain = String(form.get("domain") ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-  if (!domain) return;
+  if (!isPublicHostname(domain)) return;
   await run("update jobs set company_domain = ? where id = ?", [domain, jobId]);
   const key = company.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
   await run(`insert into companies (name, domain, fetched_at) values (?, ?, ?)
@@ -62,6 +78,7 @@ export async function setDomain(jobId: string, company: string, form: FormData) 
 }
 
 export async function addContact(jobId: string, form: FormData) {
+  await requireAuth();
   const name = String(form.get("name") ?? "").trim();
   if (!name) return;
   await enqueue("find_contacts", jobId, {
@@ -71,9 +88,11 @@ export async function addContact(jobId: string, form: FormData) {
 }
 
 export async function saveDraft(id: string, jobId: string | null, form: FormData) {
+  await requireAuth();
+  const subject = String(form.get("subject") ?? "").replace(/[\r\n]+/g, " ").trim();
+  const toEmail = String(form.get("to_email") ?? "").trim().replace(/[\r\n]+/g, "") || null;
   await run("update outreach set subject = ?, body = ?, to_email = ?, updated_at = ? where id = ? and status = 'draft'", [
-    String(form.get("subject") ?? ""), String(form.get("body") ?? ""), String(form.get("to_email") ?? "").trim() || null,
-    now(), id,
+    subject, String(form.get("body") ?? ""), toEmail, now(), id,
   ]);
   refresh(jobId ?? undefined);
   revalidatePath("/outreach");
@@ -81,6 +100,9 @@ export async function saveDraft(id: string, jobId: string | null, form: FormData
 
 /** The only path to sending an email: you click Approve on a specific draft. */
 export async function approveAndSend(id: string, jobId: string | null, form: FormData) {
+  await requireAuth();
+  const toEmail = String(form.get("to_email") ?? "").trim();
+  if (!EMAIL_RE.test(toEmail)) throw new Error("valid recipient email required");
   await saveDraft(id, jobId, form);
   await run("update outreach set status = 'approved', updated_at = ? where id = ? and status = 'draft'", [now(), id]);
   await enqueue("send_outreach", jobId, { outreach_id: id });
@@ -89,6 +111,7 @@ export async function approveAndSend(id: string, jobId: string | null, form: For
 }
 
 export async function discardDraft(id: string, jobId: string | null) {
+  await requireAuth();
   await run("update outreach set status = 'skipped', updated_at = ? where id = ? and status = 'draft'", [now(), id]);
   refresh(jobId ?? undefined);
   revalidatePath("/outreach");

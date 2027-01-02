@@ -3,15 +3,15 @@ import { notFound } from "next/navigation";
 import { ActionButton, BTN, StatusSelect, Submit } from "@/components/client";
 import { CopyButton, DraftEditor } from "@/components/editors";
 import { Card, CardHeader, Chip, Empty, ScoreBadge, StatusBadge, sourceLabel, statusLabel, timeAgo } from "@/components/ui";
-import { job as getJob, jobContacts, jobDocuments, jobOutreach, jobResumes, jobTasks, parseList, STATUSES } from "@/lib/data";
+import { job as getJob, jobContacts, jobDocuments, jobOutreach, jobResumes, jobTasks, parseList, safeUrl, STATUSES } from "@/lib/data";
 import { addContact, approveAndSend, discardDraft, moveStatus, runTask, saveDraft, saveNotes, setDomain } from "../../actions";
 
 export const dynamic = "force-dynamic";
 const OPTIONS = STATUSES.map((s) => ({ value: s, label: statusLabel(s) }));
 const TASK_LABEL: Record<string, string> = {
   prepare: "Prepare everything", tailor: "Tailor resume", find_contacts: "Find contacts", draft_outreach: "Draft emails",
-  send_outreach: "Send email", autofill: "Open & autofill", prep: "Interview prep", cover_letter: "Cover letter",
-  referral: "Referral message", discover: "Discovery",
+  send_outreach: "Send email", proactive_outreach: "Find recruiters & draft", autofill: "Open & autofill",
+  prep: "Interview prep", cover_letter: "Cover letter", referral: "Referral message", discover: "Discovery",
 };
 
 export default async function JobPage({ params }: { params: Promise<{ id: string }> }) {
@@ -44,7 +44,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         <div className="flex items-center gap-2">
           <StatusBadge status={j.status} />
           <StatusSelect action={moveStatus.bind(null, id)} value={j.status} options={OPTIONS} />
-          <a href={j.url} target="_blank" rel="noreferrer" className={BTN.secondary}>Posting ↗</a>
+          <a href={safeUrl(j.url)} target="_blank" rel="noreferrer" className={BTN.secondary}>Posting ↗</a>
         </div>
       </header>
 
@@ -153,7 +153,13 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               <ul className="divide-y divide-line text-sm">
                 {contacts.map((c) => (
                   <li key={c.id} className="px-4 py-2">
-                    <p className="font-medium">{c.name || c.title || c.email}</p>
+                    <p className="font-medium">
+                      {c.name || c.title || c.email}
+                      {c.name && c.title && <span className="font-normal text-ink-2"> · {c.title}</span>}
+                      {c.linkedin_search_url?.includes("/in/") && (
+                        <> · <a href={safeUrl(c.linkedin_search_url)} target="_blank" rel="noreferrer" className="text-xs font-normal text-accent-ink hover:underline">LinkedIn ↗</a></>
+                      )}
+                    </p>
                     <p className="text-xs text-ink-2">{c.email} <span className="text-ink-3">· {c.source} · {c.confidence}%</span></p>
                   </li>
                 ))}

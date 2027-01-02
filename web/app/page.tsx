@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { ActionButton, BTN } from "@/components/client";
 import { Card, Chip, Empty, PageHeader, ScoreBadge, sourceLabel, timeAgo } from "@/components/ui";
-import { counts, inbox, parseList, sources, workerStatus } from "@/lib/data";
+import { counts, inbox, parseList, safeUrl, sources, workerStatus } from "@/lib/data";
 import { runTask, shortlist, skip } from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +18,8 @@ function Stat({ label, value, hint }: { label: string; value: number | string; h
 
 export default async function Inbox({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
-  const minScore = Number(sp.min ?? 60);
+  const rawMin = Number(sp.min ?? 60);
+  const minScore = Number.isFinite(rawMin) ? Math.max(0, Math.min(100, Math.trunc(rawMin))) : 60;
   const [rows, src, c, worker] = await Promise.all([
     inbox({ minScore, source: sp.source || undefined, q: sp.q || undefined }), sources(), counts(), workerStatus(),
   ]);
@@ -95,7 +96,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<Re
                     <ActionButton action={shortlist.bind(null, r.id)} variant="primary" pending="Queued…"
                       title="Tailor resume, find contacts and draft emails">Shortlist & prepare</ActionButton>
                     <ActionButton action={skip.bind(null, r.id)} variant="ghost" pending="…">Skip</ActionButton>
-                    <a href={r.url} target="_blank" rel="noreferrer" className={BTN.ghost}>Posting ↗</a>
+                    <a href={safeUrl(r.url)} target="_blank" rel="noreferrer" className={BTN.ghost}>Posting ↗</a>
                   </div>
                 </li>
               );

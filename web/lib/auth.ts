@@ -6,7 +6,9 @@ const secret = () => process.env.DASHBOARD_SECRET || process.env.DASHBOARD_PASSW
 export const authEnabled = () => Boolean(process.env.DASHBOARD_PASSWORD);
 
 export async function sessionToken(): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret()), { name: "HMAC", hash: "SHA-256" },
+  const s = secret();
+  if (!s) return "";
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(s), { name: "HMAC", hash: "SHA-256" },
     false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("internpilot-session-v1"));
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
